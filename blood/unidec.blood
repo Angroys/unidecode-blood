@@ -1,0 +1,126 @@
+/// Unicode text to ASCII with the tables of Unidecode 1.4.0. Every buffer belongs to the caller
+/// and nothing is kept between calls.
+///
+/// Input is UTF-8, in which encoded surrogates are allowed. The result packs the bytes written
+/// (24 bits), the input position reached (24 bits) and, from bit 56, why the call ended:
+/// 0 all done, 1 a character without a replacement in stop mode, 2 `out` is full, 3 bad input.
+namespace unidec
+
+priv const IGNORE: u32 = 0
+priv const STOP: u32 = 1
+priv const REPLACE: u32 = 2
+priv const LIMIT: u64 = 0x100_0000
+priv const NONE: u32 = 0xffff_ffff
+
+priv fn result(why: u64, pos: u64, n: u64) -> u64 {
+    (why << 56) | (if why == 0 { 0u64 } else { pos << 24 }) | n
+}
+
+/// The table entry of a code point from U+0080 up.
+@inline(always)
+priv fn slot(cp: u32) -> u32 {
+    if cp > 0xeffff { return NONE }
+    let page = PAGE[(cp >> 8).to_u64()]
+    SLOT[page.to_u64() * 256 + (cp & 255).to_u64()]
+}
+
+@inline(always)
+priv fn tail(b: u8) -> u32 { (b & 0x3f).to_u32() }
+
+/// How many of the first bytes of `word` are ASCII.
+@inline(always)
+priv fn ascii_run(word: u64) -> u64 {
+    let high = word & 0x8080_8080_8080_8080
+    if high == 0 { 8u64 } else { high.trailing_zeros() / 8 }
+}
+
+@inline(always)
+priv fn convert(src: [u8], mut out: [u8], mode: u32, start: u64, rep: [u8]) -> u64 {
+    let len = src.len()
+    let cap = out.len()
+    if len >= LIMIT || cap >= LIMIT || start > len { return result(3, 0, 0) }
+    // Room for one 16-byte store, or for the caller's replacement.
+    let spare = if rep.len() > 16 { rep.len() } else { 16u64 }
+    let i = start
+    let n: u64 = 0
+    while i < len {
+        if n + spare > cap { return result(2, i, n) }
+        let lead = src[i]
+        if lead < 0x80 {
+            if i + 16 <= len {
+                let v = std.simd.u8x16.load(src, i)
+                std.simd.u8x16.store(v, mut out, n)
+                let run = ascii_run(std.bytes.load_u64_le(src, i))
+                if run == 8 { run += ascii_run(std.bytes.load_u64_le(src, i + 8)) }
+                i += run
+                n += run
+            } else {
+                out[n] = lead
+                i += 1
+                n += 1
+            }
+            continue
+        }
+        let size: u64 = if lead < 0xe0 { 2 } else if lead < 0xf0 { 3 } else { 4 }
+        if lead < 0xc0 || i + size > len { return result(3, i, n) }
+        let cp = if size == 2 {
+            ((lead & 0x1f).to_u32() << 6) | tail(src[i + 1])
+        } else if size == 3 {
+            ((lead & 0x0f).to_u32() << 12) | (tail(src[i + 1]) << 6) | tail(src[i + 2])
+        } else {
+            ((lead & 0x07).to_u32() << 18) | (tail(src[i + 1]) << 12) | (tail(src[i + 2]) << 6) | tail(src[i + 3])
+        }
+        let s = slot(cp)
+        if s != NONE {
+            let v = std.simd.u8x16.load(TEXT, (s & 0xff_ffff).to_u64())
+            std.simd.u8x16.store(v, mut out, n)
+            n += (s >> 24).to_u64()
+        } else if mode == STOP {
+            return result(1, i, n)
+        } else if mode == REPLACE {
+            for k in 0..rep.len() { out[n + k] = rep[k] }
+            n += rep.len()
+        } else if mode != IGNORE {
+            for k in 0..size { out[n + k] = src[i + k] }
+            n += size
+        }
+        i += size
+    }
+    result(0, 0, n)
+}
+
+/// Converts all of `src` and leaves out what has no replacement.
+@export("unidec_ignore")
+pub fn unidec_ignore(src: [u8], mut out: [u8]) -> u64 {
+    convert(src, mut out, IGNORE, 0, [])
+}
+
+/// Converts `src` from byte `start`. For a character without a replacement, `mode` 0 leaves it
+/// out, 1 ends the call, 2 writes `rep` and 3 keeps the character.
+@export("unidec_convert")
+pub fn unidec_convert(src: [u8], mut out: [u8], mode: u32, start: u64, rep: [u8]) -> u64 {
+    convert(src, mut out, mode, start, rep)
+}
+
+/// One whole table: for each entry its length, or 255 for no replacement, then its text.
+/// Returns 0 when there is no such section or `out` is under 4352 bytes.
+@export("unidec_section")
+pub fn unidec_section(section: u32, mut out: [u8]) -> u64 {
+    if section >= 0xf00 || out.len() < 4352 { return 0 }
+    let page = PAGE[section.to_u64()].to_u64()
+    let n: u64 = 0
+    for k in 0..WIDTH[page].to_u64() {
+        let s = SLOT[page * 256 + k]
+        if s == NONE {
+            out[n] = 255
+            n += 1
+        } else {
+            let size = (s >> 24).to_u64()
+            let from = (s & 0xff_ffff).to_u64()
+            out[n] = size.to_u8()
+            for j in 0..size { out[n + 1 + j] = TEXT[from + j] }
+            n += 1 + size
+        }
+    }
+    n
+}
