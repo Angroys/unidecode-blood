@@ -1,0 +1,10 @@
+1 character (é)                                0.000416 ms     0.000393 ms    1.06x
+8 characters (kožušček)                        0.001013 ms     0.000453 ms    2.23x
+80 characters of French                        0.006085 ms     0.000596 ms   10.20x
+1,000 characters, mixed scripts                0.145624 ms     0.005661 ms   25.73x
+1,000 characters of Chinese                    0.162597 ms     0.004986 ms   32.61x
+200,000 characters of French                  21.157709 ms     0.632403 ms   33.46x
+200,000 characters, mixed scripts             25.966625 ms     0.965915 ms   26.88x
+80 characters, all ASCII                       0.000057 ms     0.000045 ms    1.26x
+200,000 characters, all ASCII                  0.005239 ms     0.000050 ms  105.16x
+80 characters, all ASCII, expect_nonascii      0.004408 ms     0.000393 ms   11.21x

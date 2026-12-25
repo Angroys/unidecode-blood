@@ -1,0 +1,5 @@
+/// The conversion core of Unidecode-blood, loaded from Python with ctypes.
+Package {
+    name: "unidec"
+    ffi: Ffi { symbols: ["unidec_*"] }
+}
